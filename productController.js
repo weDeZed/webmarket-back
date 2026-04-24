@@ -1,18 +1,45 @@
 // Contrôleur pour les opérations CRUD sur les produits
 const db = require('./db');
 
+const { tracerProduitSurBlockchain } = require('./blockchain');
+
 // Créer un produit
 const createProduct = async (req, res) => {
   const { name, description, price, stock_quantity } = req.body;
   if (!name || !price || stock_quantity === undefined) {
     return res.status(400).json({ error: 'Name, price, and stock_quantity are required.' });
   }
+  
   try {
+    // 1. Insertion classique dans PostgreSQL (Web2)
     const result = await db.query(
       'INSERT INTO Product (name, description, price, stock_quantity) VALUES ($1, $2, $3, $4) RETURNING *',
       [name, description, price, stock_quantity]
     );
-    res.status(201).json(result.rows[0]);
+    
+    const newProduct = result.rows[0];
+    let blockchainTxHash = null;
+
+    // 2. Enregistrement sur la Blockchain 
+    try {
+      // On crée une chaîne de caractères avec les données sensibles du produit
+      const dataToHash = `${newProduct.name}-${newProduct.price}-${newProduct.description}`;
+      
+      // On envoie l'ID Postgres et le hash des données sur le réseau Sepolia
+      blockchainTxHash = await tracerProduitSurBlockchain(newProduct.id, dataToHash);
+    } catch (bcError) {
+      // Si la blockchain échoue, on ne plante pas l'API. 
+      // Le produit est bien dans Postgres, mais on signale que la traçabilité a échoué.
+      console.warn("Le produit a été créé en base, mais l'enregistrement Blockchain a échoué.");
+    }
+
+    // 3. Réponse au Front-End
+    // On ajoute le hash de transaction blockchain à la réponse pour le prouver à l'utilisateur
+    res.status(201).json({
+      ...newProduct,
+      blockchain_proof: blockchainTxHash ? `https://sepolia.etherscan.io/tx/${blockchainTxHash}` : 'Non tracée'
+    });
+
   } catch (error) {
     res.status(500).json({ error: error.message });
   }
